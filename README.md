@@ -512,20 +512,6 @@ uv run python scripts/teb_bench.py report                      # writes output/t
 - The validator's reachability proof covers names and classes, not attributes that exist only on runtime instances. The sandbox covers that gap.
 - Default MinIO credentials and a presigned-URL scheme are fine for local use only.
 
-**Roadmap**
-
-- [x] Core pipeline with error repair and per-scene metrics
-- [x] Security: AST validator, attack suite, reachability proof, Docker sandbox
-- [x] Distribution: Celery queues, chords, MinIO, fault tolerance, scaling benchmark
-- [x] Narration: TTS-first timing, A/V sync, ElevenLabs
-- [x] Visual critic: layout probe, vision review, blind re-review
-- [x] Benchmark: TheoremExplainBench with ablations, cost tracking, subtitles
-- [ ] **Real-time UI:** workers publish progress to Redis pub/sub; FastAPI + Socket.IO push it to a Next.js page with per-scene progress bars and a player
-- [ ] **Depth:** a planning step that adds proof sketches, worked examples and applications, targeting the accuracy-and-depth gap
-- [ ] **Word-level sync:** ElevenLabs timestamps, so each animation starts on the word that mentions it
-- [ ] **Hardening:** expiry for old MinIO objects, per-job token budget, gVisor (`runsc`) runtime on Linux
-- [ ] **Full benchmark:** all 240 theorems
-
 ---
 
 ## Related work

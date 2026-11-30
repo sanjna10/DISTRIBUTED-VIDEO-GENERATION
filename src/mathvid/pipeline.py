@@ -10,7 +10,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import av, config, llm, render, tts
+from . import av, config, critic, llm, render, tts
 from .schemas import Storyboard
 
 
@@ -29,6 +29,49 @@ class SceneReport:
     tts_error: str = ""
     speech_s: float = 0.0
     sync: dict = field(default_factory=dict)
+    visual_repairs: int = 0
+    visual_improved: bool = False
+    reviews: list[dict] = field(default_factory=list)
+
+
+def visual_pass(scene, code: str, video: Path, media_dir: Path, scene_dir: Path,
+                report: "SceneReport") -> Path:
+    """Review the render; if it needs it, repair once and keep whichever version scores better.
+
+    A visual repair can never make the scene worse: if the repaired code fails to render
+    or reviews no better, the original render is kept. The repaired render is reviewed
+    from scratch, without being told what was fixed: a judge shown the fix list anchors
+    on it and misses new errors the fix introduced (measured: 6/6 wrong picks, Haiku and
+    Sonnet, on a repair that turned three angle wedges into three 180-degree arcs).
+    """
+    if not config.CRITIC_ENABLED:
+        return video
+    rev = critic.review(scene, video, media_dir, scene_dir / "review_0")
+    report.reviews.append(rev.summary())
+    best = video
+    for n in range(1, config.MAX_VISUAL_REPAIRS + 1):
+        if not rev.needs_revision:
+            break
+        try:
+            code = llm.visual_repair_code(code, rev.feedback())
+        except llm.LLMError as e:
+            report.errors.append(f"visual repair: {e}")
+            break
+        report.visual_repairs += 1
+        scene_file = scene_dir / f"visual_{n}.py"
+        scene_file.write_text(code)
+        media = scene_dir / f"media_visual_{n}"
+        result = render.render_scene(scene_file, media)
+        if not result.ok:
+            report.errors.append(f"visual repair render: {result.error[-500:]}")
+            break
+        new_rev = critic.review(scene, result.video, media, scene_dir / f"review_{n}")
+        report.reviews.append(new_rev.summary())
+        if new_rev.score >= rev.score:
+            break  # not better: keep the original
+        best, rev = result.video, new_rev
+        report.visual_improved = True
+    return best
 
 
 def target_duration(narration: str) -> float:
@@ -80,8 +123,10 @@ def produce_scene(board: Storyboard, index: int, job_dir: Path) -> tuple[Path | 
 
         result = render.render_scene(scene_file, scene_dir / "media")
         if result.ok:
+            video = visual_pass(board.scenes[index], code, result.video, scene_dir / "media",
+                                scene_dir, report)
             synced = scene_dir / "scene_av.mp4"
-            plan = av.sync_and_mux(result.video, audio, synced)
+            plan = av.sync_and_mux(video, audio, synced)
             report.ok = True
             report.recovered_after_timeout = result.recovered_after_timeout
             report.sync = plan.as_dict()

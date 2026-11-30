@@ -20,5 +20,16 @@ SANDBOX_IMAGE = os.getenv("MATHVID_SANDBOX_IMAGE", "manimcommunity/manim:v0.22.1
 SANDBOX_MEMORY = os.getenv("MATHVID_SANDBOX_MEMORY", "1g")
 SANDBOX_CPUS = float(os.getenv("MATHVID_SANDBOX_CPUS", "1"))
 
+# Distributed mode (Step 3): Celery over Redis, artifacts in MinIO (S3-compatible).
+REDIS_URL = os.getenv("MATHVID_REDIS_URL", "redis://localhost:6379/0")
+MINIO_ENDPOINT = os.getenv("MATHVID_MINIO_ENDPOINT", "localhost:9000")
+MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "mathvid")
+MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "mathvid-dev-secret")
+MINIO_SECURE = os.getenv("MATHVID_MINIO_SECURE", "false").lower() == "true"
+MINIO_BUCKET = os.getenv("MATHVID_MINIO_BUCKET", "mathvid")
+PRESIGNED_URL_HOURS = int(os.getenv("MATHVID_PRESIGNED_URL_HOURS", "24"))
+# Local scratch space on each worker; durable artifacts go to MinIO.
+WORK_DIR = Path(os.getenv("MATHVID_WORK_DIR", "output/work"))
+
 # Rough speaking rate used to size scenes until real TTS durations exist (Step 4).
 WORDS_PER_SECOND = 2.5

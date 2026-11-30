@@ -1,0 +1,25 @@
+# Infrastructure for distributed mode. Workers run on the host (they launch
+# sandboxed render containers through the local Docker daemon).
+#   docker compose up -d
+services:
+  redis:
+    image: redis:7.4-alpine
+    ports: ["6379:6379"]
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+
+  minio:
+    # MinIO stopped publishing images to Docker Hub/Quay; Chainguard maintains a build.
+    # Pinned by digest because its free tier only offers the `latest` tag.
+    image: cgr.dev/chainguard/minio@sha256:fdbc0d5b977a24ad86a8525f49c6bec64fe869742f92b9009957e67f80729ae4
+    ports: ["9000:9000", "9001:9001"]   # 9001 = web console
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-mathvid}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-mathvid-dev-secret}
+    command: ["server", "/data", "--console-address", ":9001"]
+    volumes: ["minio-data:/data"]
+
+volumes:
+  minio-data:

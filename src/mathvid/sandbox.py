@@ -38,9 +38,17 @@ def docker_render_cmd(scene_file: Path, media_dir: Path, container_name: str) ->
     ]
 
 
-def run_in_sandbox(scene_file: Path, media_dir: Path, timeout: int) -> subprocess.CompletedProcess:
-    """Run the render; on timeout, kill the container (subprocess timeout alone would orphan it)."""
-    name = f"mathvid-{uuid.uuid4().hex[:12]}"
+def run_in_sandbox(scene_file: Path, media_dir: Path, timeout: int,
+                   container_name: str | None = None) -> subprocess.CompletedProcess:
+    """Run the render; on timeout, kill the container (subprocess timeout alone would orphan it).
+
+    Pass a deterministic container_name from distributed workers: if a worker was
+    killed mid-render, its container keeps running. Removing any container with the
+    same name first stops that orphan from racing the redelivered task.
+    """
+    name = container_name or f"mathvid-{uuid.uuid4().hex[:12]}"
+    if container_name:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
     cmd = docker_render_cmd(scene_file, media_dir, name)
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)

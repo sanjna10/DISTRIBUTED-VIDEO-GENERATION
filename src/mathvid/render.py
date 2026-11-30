@@ -20,7 +20,7 @@ class RenderResult:
     recovered_after_timeout: bool = False  # video was complete; only process exit hung
 
 
-def render_scene(scene_file: Path, media_dir: Path) -> RenderResult:
+def render_scene(scene_file: Path, media_dir: Path, container_name: str | None = None) -> RenderResult:
     # Layer 1: static validation. Rejected code never runs; its violations go to the repair loop.
     source = scene_file.read_text()
     check = validator.validate(source)
@@ -31,7 +31,8 @@ def render_scene(scene_file: Path, media_dir: Path) -> RenderResult:
     # Layer 2: execution, sandboxed by default.
     try:
         if config.SANDBOX == "docker":
-            proc = sandbox.run_in_sandbox(scene_file, media_dir, config.RENDER_TIMEOUT)
+            proc = sandbox.run_in_sandbox(scene_file, media_dir, config.RENDER_TIMEOUT,
+                                          container_name)
         else:
             cmd = [
                 sys.executable, "-m", "manim", "render",

@@ -1,5 +1,6 @@
-"""Celery application: Redis as broker and result backend, three queues.
+"""Celery application: Redis as broker and result backend, four queues.
 
+  tts      narration synthesis (I/O bound: ElevenLabs API, or local `say` in development)
   llm      storyboard planning, scene code generation, code repair (I/O bound: Claude API)
   render   sandboxed Manim renders (CPU bound: one Docker container per task)
   compose  FFmpeg concat + upload of the final video
@@ -21,6 +22,7 @@ app.conf.update(
     accept_content=["json"],
     task_routes={
         "mathvid.start_job": {"queue": "llm"},
+        "mathvid.tts_scene": {"queue": "tts"},
         "mathvid.generate_scene": {"queue": "llm"},
         "mathvid.repair_scene": {"queue": "llm"},
         "mathvid.render_scene": {"queue": "render"},

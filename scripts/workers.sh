@@ -16,10 +16,11 @@ celery_worker() {
   uv run celery -A mathvid.celery_app worker --loglevel=INFO "$@" &
 }
 
+celery_worker -Q tts     -c "${TTS_CONCURRENCY:-4}" -n "tts@%h"
 celery_worker -Q llm     -c "$LLM_CONCURRENCY"    -n "llm@%h"
 celery_worker -Q render  -c "$RENDER_CONCURRENCY" -n "render@%h"
 celery_worker -Q compose -c 1                     -n "compose@%h"
 
 trap 'kill $(jobs -p) 2>/dev/null; wait' INT TERM
-echo "workers started: llm=$LLM_CONCURRENCY render=$RENDER_CONCURRENCY compose=1 (Ctrl-C to stop)"
+echo "workers started: tts=${TTS_CONCURRENCY:-4} llm=$LLM_CONCURRENCY render=$RENDER_CONCURRENCY compose=1 (Ctrl-C to stop)"
 wait

@@ -1,8 +1,11 @@
 """Distributed pipeline as Celery tasks.
 
     start_job (llm)
-      └─ chord( [generate_scene_i (llm) -> render_scene_i (render) <-> repair_scene_i (llm)] for each scene )
+      └─ chord( [tts_scene_i (tts) -> generate_scene_i (llm) -> render_scene_i (render)
+                 <-> repair_scene_i (llm)] for each scene )
            └─ compose (compose)
+
+render_scene also syncs narration to the animation (av.py) before uploading the clip.
 
 The repair loop hops between queues with `self.replace()`: each task replaces
 itself with the next step, so the chord keeps waiting on the same slot until
@@ -20,9 +23,9 @@ import anthropic
 from celery import chord
 from celery.utils.log import get_task_logger
 
-from . import config, llm, render, storage
+from . import av, config, llm, render, storage
 from .celery_app import app
-from .pipeline import SceneReport, target_duration
+from .pipeline import SceneReport, narrate
 from .schemas import Storyboard
 
 log = get_task_logger(__name__)
@@ -47,23 +50,34 @@ def start_job(self, job_id: str, prompt: str):
     storage.put_json(storage.job_key(job_id, "storyboard.json"), board.model_dump())
     log.info("[%s] %d scenes planned", job_id, len(board.scenes))
 
-    header = [generate_scene.si(job_id, i, board.model_dump(), started)
+    header = [tts_scene.si(job_id, i, board.model_dump())
               for i in range(len(board.scenes))]
     # The chord callback inherits this task's id, so AsyncResult(job) resolves to compose's result.
     raise self.replace(chord(header, compose.s(job_id, prompt, started)))
 
 
+@app.task(bind=True, name="mathvid.tts_scene", autoretry_for=(OSError,), retry_backoff=True,
+          max_retries=3)
+def tts_scene(self, job_id: str, index: int, board: dict):
+    """Narrate first: the measured speech length becomes the scene's target duration."""
+    report = asdict(SceneReport(index=index)) | {"started_at": time.time(), "audio_key": None}
+    work = _scene_dir(job_id, index) / "audio"
+    audio = narrate(board["scenes"][index]["narration"], work, report)
+    if audio:
+        report["audio_key"] = storage.put_file(
+            storage.job_key(job_id, "audio", f"scene_{index:02d}{audio.suffix}"), audio)
+    raise self.replace(generate_scene.si(job_id, index, board, report))
+
+
 @app.task(bind=True, name="mathvid.generate_scene", **LLM_RETRY)
-def generate_scene(self, job_id: str, index: int, board: dict, job_started: float):
+def generate_scene(self, job_id: str, index: int, board: dict, report: dict):
     board_obj = Storyboard(**board)
-    report = SceneReport(index=index, target_s=target_duration(board_obj.scenes[index].narration))
-    report_d = asdict(report) | {"started_at": time.time()}
     try:
-        code = llm.write_scene_code(board_obj, index, report.target_s)
+        code = llm.write_scene_code(board_obj, index, report["target_s"])
     except llm.LLMError as e:
-        report_d["errors"].append(f"codegen: {e}")
-        return _finish(report_d)
-    raise self.replace(render_scene.si(job_id, index, code, 0, report_d))
+        report["errors"].append(f"codegen: {e}")
+        return _finish(report)
+    raise self.replace(render_scene.si(job_id, index, code, 0, report))
 
 
 @app.task(bind=True, name="mathvid.render_scene")
@@ -84,9 +98,15 @@ def render_scene(self, job_id: str, index: int, code: str, attempt: int, report:
                      scene_file.read_text())
 
     if result.ok:
+        audio = None
+        if report.get("audio_key"):
+            audio = storage.get_file(report["audio_key"],
+                                     scene_dir / "audio" / Path(report["audio_key"]).name)
+        synced = scene_dir / f"scene_av_{attempt}.mp4"
+        plan = av.sync_and_mux(result.video, audio, synced)
         key = storage.put_file(storage.job_key(job_id, "scenes", f"scene_{index:02d}.mp4"),
-                               result.video, "video/mp4")
-        report.update(ok=True, clip_key=key, actual_s=render.duration_of(result.video),
+                               synced, "video/mp4")
+        report.update(ok=True, clip_key=key, actual_s=round(plan.final_s, 2), sync=plan.as_dict(),
                       recovered_after_timeout=result.recovered_after_timeout,
                       worker=self.request.hostname)
         return _finish(report)

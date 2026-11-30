@@ -10,7 +10,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import config, llm, render
+from . import av, config, llm, render, tts
 from .schemas import Storyboard
 
 
@@ -25,17 +25,46 @@ class SceneReport:
     target_s: float = 0.0
     actual_s: float = 0.0
     seconds_spent: float = 0.0
+    tts_provider: str = ""
+    tts_error: str = ""
+    speech_s: float = 0.0
+    sync: dict = field(default_factory=dict)
 
 
 def target_duration(narration: str) -> float:
+    """Fallback scene length when there is no audio to measure."""
     return max(4.0, len(narration.split()) / config.WORDS_PER_SECOND)
+
+
+def narrate(narration: str, out_dir: Path, report: SceneReport | dict) -> Path | None:
+    """Synthesize narration first, so the measured speech length drives the scene length.
+
+    A TTS failure degrades to a silent scene sized from the word count, rather than
+    failing the scene.
+    """
+    set_ = report.__setitem__ if isinstance(report, dict) else report.__setattr__
+    set_("tts_provider", tts.provider())
+    try:
+        audio = tts.synthesize(narration, out_dir)
+    except tts.TTSError as e:
+        set_("tts_error", str(e))
+        audio = None
+    if audio:
+        speech_s = av.duration(audio)
+        set_("speech_s", round(speech_s, 2))
+        set_("target_s", round(config.AUDIO_LEAD_S + speech_s + config.AUDIO_TAIL_S, 2))
+    else:
+        set_("target_s", target_duration(narration))
+    return audio
 
 
 def produce_scene(board: Storyboard, index: int, job_dir: Path) -> tuple[Path | None, SceneReport]:
     started = time.monotonic()
-    report = SceneReport(index=index, target_s=target_duration(board.scenes[index].narration))
+    report = SceneReport(index=index)
     scene_dir = job_dir / f"scene_{index:02d}"
     scene_dir.mkdir(parents=True, exist_ok=True)
+
+    audio = narrate(board.scenes[index].narration, scene_dir / "audio", report)
 
     try:
         code = llm.write_scene_code(board, index, report.target_s)
@@ -51,11 +80,14 @@ def produce_scene(board: Storyboard, index: int, job_dir: Path) -> tuple[Path | 
 
         result = render.render_scene(scene_file, scene_dir / "media")
         if result.ok:
+            synced = scene_dir / "scene_av.mp4"
+            plan = av.sync_and_mux(result.video, audio, synced)
             report.ok = True
             report.recovered_after_timeout = result.recovered_after_timeout
-            report.actual_s = render.duration_of(result.video)
+            report.sync = plan.as_dict()
+            report.actual_s = round(plan.final_s, 2)
             report.seconds_spent = time.monotonic() - started
-            return result.video, report
+            return synced, report
 
         report.errors.append(result.error)
         report.validator_rejections += result.rejected

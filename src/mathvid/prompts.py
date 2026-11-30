@@ -57,8 +57,10 @@ side and a parallel line:
 - When drawing a line through a vertex (e.g. a parallel line), make it pass exactly through that
   vertex's coordinates, and compute its endpoints from the vertex, not from fixed screen positions.
 
-Timing: the scene must last close to the requested duration. Use `run_time=` on animations
-and `self.wait(...)` to fill time. Sum the run_times and waits so they match.
+Timing: the target duration is the measured length of the recorded narration, so the scene
+must last close to it (within 5%). Use `run_time=` on animations and `self.wait(...)` to fill
+time, and sum the run_times and waits so they match. Pace the visuals with the narration:
+show each element at roughly the point in the narration where it is mentioned.
 
 Style: black background (default), white text, one or two accent colors (YELLOW, BLUE, GREEN).
 Use MathTex for math and Text for prose. Keep LaTeX to standard amsmath.

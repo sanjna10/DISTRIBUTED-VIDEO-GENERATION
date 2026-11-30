@@ -17,10 +17,13 @@ import sys
 import time
 import uuid
 
+from dataclasses import asdict
+
 from celery import group
 
 from mathvid import config, storage
 from mathvid.celery_app import app
+from mathvid.pipeline import SceneReport
 from mathvid.tasks import render_scene
 
 
@@ -40,7 +43,9 @@ def collect_scenes() -> list[str]:
 
 
 def start_worker(concurrency: int) -> subprocess.Popen:
-    env = os.environ | {"OBJC_DISABLE_INITIALIZE_FORK_SAFETY": "YES", "PYTHONWARNINGS": "ignore"}
+    # Critic off: this measures the render layer only, without LLM calls.
+    env = os.environ | {"OBJC_DISABLE_INITIALIZE_FORK_SAFETY": "YES", "PYTHONWARNINGS": "ignore",
+                        "MATHVID_CRITIC": "off"}
     proc = subprocess.Popen(
         [sys.executable, "-m", "celery", "-A", "mathvid.celery_app", "worker", "-Q", "render",
          "-c", str(concurrency), "-n", f"bench{concurrency}-{uuid.uuid4().hex[:4]}@%h",
@@ -59,8 +64,7 @@ def run_level(codes: list[str], concurrency: int) -> dict:
         tag = f"bench-c{concurrency}-{uuid.uuid4().hex[:4]}"
         # attempt=MAX_REPAIRS: render only, never hop to the repair (LLM) queue.
         sigs = [render_scene.si(tag, i, code, config.MAX_REPAIRS,
-                                {"index": i, "attempts": 0, "validator_rejections": 0, "ok": False,
-                                 "errors": [], "started_at": time.time()})
+                                asdict(SceneReport(index=i)) | {"started_at": time.time()})
                 for i, code in enumerate(codes)]
         t0 = time.time()
         reports = group(sigs).apply_async().get(timeout=3600)

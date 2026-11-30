@@ -5,7 +5,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import config, sandbox, validator
+from . import config, probe, sandbox, validator
 
 SCENE_CLASS = "GeneratedScene"
 ERROR_TAIL_CHARS = 3000
@@ -26,7 +26,7 @@ def render_scene(scene_file: Path, media_dir: Path, container_name: str | None =
     check = validator.validate(source)
     if not check.ok:
         return RenderResult(False, None, check.report(), rejected=True)
-    scene_file.write_text(validator.harden(source))
+    scene_file.write_text(probe.instrument(validator.harden(source)))
 
     # Layer 2: execution, sandboxed by default.
     try:

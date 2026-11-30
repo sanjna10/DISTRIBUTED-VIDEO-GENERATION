@@ -53,6 +53,25 @@ def put_text(key: str, text: str) -> str:
     return key
 
 
+def put_bytes(key: str, data: bytes, content_type: str = "application/octet-stream") -> str:
+    client().put_object(config.MINIO_BUCKET, key, io.BytesIO(data), len(data),
+                        content_type=content_type)
+    return key
+
+
+def get_bytes(key: str) -> bytes:
+    resp = client().get_object(config.MINIO_BUCKET, key)
+    try:
+        return resp.read()
+    finally:
+        resp.close()
+        resp.release_conn()
+
+
+def get_json(key: str):
+    return json.loads(get_bytes(key))
+
+
 def presigned_url(key: str) -> str:
     return client().presigned_get_object(config.MINIO_BUCKET, key,
                                          expires=timedelta(hours=config.PRESIGNED_URL_HOURS))

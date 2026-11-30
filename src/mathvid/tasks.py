@@ -23,7 +23,7 @@ import anthropic
 from celery import chord
 from celery.utils.log import get_task_logger
 
-from . import av, config, llm, render, storage
+from . import av, config, critic, llm, render, storage
 from .celery_app import app
 from .pipeline import SceneReport, narrate
 from .schemas import Storyboard
@@ -81,40 +81,101 @@ def generate_scene(self, job_id: str, index: int, board: dict, report: dict):
 
 
 @app.task(bind=True, name="mathvid.render_scene")
-def render_scene(self, job_id: str, index: int, code: str, attempt: int, report: dict):
+def render_scene(self, job_id: str, index: int, code: str, attempt: int, report: dict,
+                 visual: int = 0):
+    """Render one candidate. `visual` > 0 marks a re-render after a visual repair."""
     scene_dir = _scene_dir(job_id, index)
     scene_dir.mkdir(parents=True, exist_ok=True)
-    scene_file = scene_dir / f"attempt_{attempt}.py"
+    label = f"visual_{visual}" if visual else f"attempt_{attempt}"
+    scene_file = scene_dir / f"{label}.py"
     scene_file.write_text(code)
 
     # Idempotent on redelivery (acks_late): the deterministic container name lets the
     # sandbox kill an orphaned render from a dead worker, and the output dir starts empty.
-    media_dir = scene_dir / f"media_{attempt}"
+    media_dir = scene_dir / f"media_{label}"
     shutil.rmtree(media_dir, ignore_errors=True)
-    container = f"mathvid-{job_id}-s{index:02d}-a{attempt}"
+    container = f"mathvid-{job_id}-s{index:02d}-{label.replace('_', '')}"
     result = render.render_scene(scene_file, media_dir, container_name=container)
-    report["attempts"] = attempt + 1
-    storage.put_text(storage.job_key(job_id, "code", f"scene_{index:02d}_attempt_{attempt}.py"),
+    if not visual:
+        report["attempts"] = attempt + 1
+    storage.put_text(storage.job_key(job_id, "code", f"scene_{index:02d}_{label}.py"),
                      scene_file.read_text())
 
     if result.ok:
-        audio = None
-        if report.get("audio_key"):
-            audio = storage.get_file(report["audio_key"],
-                                     scene_dir / "audio" / Path(report["audio_key"]).name)
-        synced = scene_dir / f"scene_av_{attempt}.mp4"
-        plan = av.sync_and_mux(result.video, audio, synced)
-        key = storage.put_file(storage.job_key(job_id, "scenes", f"scene_{index:02d}.mp4"),
-                               synced, "video/mp4")
-        report.update(ok=True, clip_key=key, actual_s=round(plan.final_s, 2), sync=plan.as_dict(),
-                      recovered_after_timeout=result.recovered_after_timeout,
-                      worker=self.request.hostname)
-        return _finish(report)
+        raw_key = storage.put_file(storage.job_key(job_id, "raw", f"scene_{index:02d}_{label}.mp4"),
+                                   result.video, "video/mp4")
+        candidate = {"raw_key": raw_key, "code": code, "label": label,
+                     "recovered_after_timeout": result.recovered_after_timeout,
+                     "worker": self.request.hostname}
+        if not config.CRITIC_ENABLED:
+            report["best"] = candidate
+            raise self.replace(finalize_scene.si(job_id, index, report))
+        sheet, times, layout = critic.prepare(result.video, media_dir, scene_dir / f"review_{label}")
+        candidate.update(frame_times=times, layout=layout,
+                         sheet_key=storage.put_bytes(
+                             storage.job_key(job_id, "review", f"scene_{index:02d}_{label}.png"),
+                             sheet, "image/png"))
+        raise self.replace(critique_scene.si(job_id, index, report, candidate))
+
+    if visual:
+        # The visual repair broke the scene: fall back to the last good render.
+        report["errors"].append(f"visual repair render: {result.error[-500:]}")
+        raise self.replace(finalize_scene.si(job_id, index, report))
 
     report["errors"].append(result.error)
     report["validator_rejections"] += int(result.rejected)
     if attempt < config.MAX_REPAIRS:
         raise self.replace(repair_scene.si(job_id, index, code, result.error, attempt + 1, report))
+    return _finish(report)
+
+
+@app.task(bind=True, name="mathvid.critique_scene", **LLM_RETRY)
+def critique_scene(self, job_id: str, index: int, report: dict, candidate: dict):
+    """Judge a rendered candidate; keep the best one so far; repair once if needed."""
+    scene = Storyboard(**storage.get_json(storage.job_key(job_id, "storyboard.json"))).scenes[index]
+    sheet = storage.get_bytes(candidate["sheet_key"])
+    rev = critic.judge(scene, sheet, candidate["frame_times"], candidate["layout"])
+    report["reviews"].append(rev.summary() | {"candidate": candidate["label"]})
+    candidate["score"] = rev.score
+
+    best = report.get("best")
+    if best is not None and best["score"] <= rev.score:
+        # The repaired version is no better: keep the original.
+        raise self.replace(finalize_scene.si(job_id, index, report))
+    if best is not None:
+        report["visual_improved"] = True
+    report["best"] = candidate
+
+    if rev.needs_revision and report["visual_repairs"] < config.MAX_VISUAL_REPAIRS:
+        try:
+            fixed = llm.visual_repair_code(candidate["code"], rev.feedback())
+        except llm.LLMError as e:
+            report["errors"].append(f"visual repair: {e}")
+        else:
+            report["visual_repairs"] += 1
+            raise self.replace(render_scene.si(job_id, index, fixed, report["attempts"] - 1, report,
+                                               visual=report["visual_repairs"]))
+    raise self.replace(finalize_scene.si(job_id, index, report))
+
+
+@app.task(bind=True, name="mathvid.finalize_scene")
+def finalize_scene(self, job_id: str, index: int, report: dict):
+    """Sync narration onto the best candidate and publish the scene clip."""
+    best = report["best"]
+    scene_dir = _scene_dir(job_id, index)
+    raw = storage.get_file(best["raw_key"], scene_dir / "final_raw.mp4")
+    audio = None
+    if report.get("audio_key"):
+        audio = storage.get_file(report["audio_key"],
+                                 scene_dir / "audio" / Path(report["audio_key"]).name)
+    synced = scene_dir / "scene_av.mp4"
+    plan = av.sync_and_mux(raw, audio, synced)
+    key = storage.put_file(storage.job_key(job_id, "scenes", f"scene_{index:02d}.mp4"),
+                           synced, "video/mp4")
+    report.update(ok=True, clip_key=key, actual_s=round(plan.final_s, 2), sync=plan.as_dict(),
+                  recovered_after_timeout=best["recovered_after_timeout"], worker=best["worker"],
+                  kept=best["label"])
+    report["best"] = {k: v for k, v in best.items() if k != "code"}  # keep results small
     return _finish(report)
 
 

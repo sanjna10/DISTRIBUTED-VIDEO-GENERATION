@@ -10,9 +10,9 @@ workers.
 ```
                                  per scene, all scenes in parallel
                   ┌──────────────────────────────────────────────────────────────┐
-mathvid submit ─► start_job ─► chord( tts ─► generate ─► render ⇄ repair ─► sync+mux ) ─► concat ─► MinIO ─► URL
-                  (storyboard)   (voice) (code sized   (Docker   (LLM)    (FFmpeg)
-                                          to speech)   sandbox)
+mathvid submit ─► start_job ─► chord( tts ─► generate ─► render ⇄ repair ─► critic ⇄ visual repair ─► sync+mux ) ─► concat ─► MinIO ─► URL
+                  (storyboard)   (voice) (code sized   (Docker   (LLM)   (probe +        (keep the       (FFmpeg)
+                                          to speech)   sandbox)          vision LLM)     better render)
 ```
 
 ## Results so far
@@ -24,6 +24,8 @@ mathvid submit ─► start_job ─► chord( tts ─► generate ─► render 
 | Fault tolerance | render workers `kill -9`'d mid-task → tasks redelivered, orphaned containers removed, job finishes 5/5 |
 | Security tests | 50/50 attack samples blocked, 0 false positives on real generated code, 8/8 sandbox probes contained |
 | Narration sync | renders land within **0.4%** of the measured speech length; residual drift fixed by ≤0.4% video retime |
+| Visual critic | on 16 new scenes: flagged 3 (19%); 2 repairs kept, 1 rejected because it reviewed worse; caught a real math error (circle unrolled to base 4r instead of 2πr) and fixed it |
+| Layout bugs before the critic | 1 of 31 published scenes (3%) had overlapping text, found by re-rendering with the probe (`scripts/layout_audit.py`) |
 | Scene success | 5/5 scenes in recent runs; 4–5 of 5 on the first try (rest fixed by the repair loop) |
 
 ## Architecture
@@ -33,6 +35,7 @@ mathvid submit ─► start_job ─► chord( tts ─► generate ─► render 
 | LLM | `llm.py`, `prompts.py` | Claude Haiku 5.5 with structured output; on a refusal, retries once on Sonnet 5.5 with server-side fallback |
 | Static validator | `validator.py` | AST allowlist: imports, builtins, `_`-attributes, Manim file/config APIs, numpy I/O, LaTeX `\input`/`\write18`; neutralizes Manim's re-exported submodules |
 | Narration | `tts.py`, `av.py` | ElevenLabs (or macOS `say` for development). Speech is generated first and its length sets the scene target. Sync retimes the video by up to 10%, otherwise freezes the last frame or pads with silence; the voice is never time-stretched |
+| Visual critic | `probe.py`, `critic.py` | A layout probe is injected into each validated scene and reports text overlaps and off-screen objects from Manim's real bounding boxes after every animation. Keyframes from settled moments go to a vision LLM that checks math, geometry, readability and fidelity to the plan. On blocker/major issues the code is repaired once; the repair is reviewed from scratch and kept only if it scores strictly better |
 | Sandbox | `sandbox.py` | `docker run --network none --read-only --cap-drop ALL --pids-limit --memory --cpus --init` |
 | Tasks | `tasks.py`, `celery_app.py` | `tts` / `llm` / `render` / `compose` queues; `acks_late` + `reject_on_worker_lost`; repair loop via `self.replace()` inside a chord |
 | Storage | `storage.py` | MinIO with deterministic keys (`jobs/<id>/...`), so retries overwrite instead of duplicating |
@@ -59,6 +62,7 @@ uv run mathvid submit "Show visually why (a+b)^2 = a^2 + 2ab + b^2"
 # Tests and benchmark
 uv run pytest
 uv run python scripts/benchmark_render.py --levels 1 2 4 8   # stop workers.sh first
+uv run python scripts/layout_audit.py                         # re-check published scenes for layout bugs
 ```
 
 ## Roadmap
@@ -69,7 +73,8 @@ uv run python scripts/benchmark_render.py --levels 1 2 4 8   # stop workers.sh f
 - [x] **Step 4: Narration.** TTS on a `tts` queue, generated *before* the code; measured speech length drives scene timing; FFmpeg retime/freeze/pad absorbs residual drift; every clip muxed to H.264 + AAC
   - next: ElevenLabs `with-timestamps` alignment so individual animations trigger on the words that mention them
 - [ ] **Step 5: Real-time progress and UI.** Workers publish `{job, scene, stage}` to Redis pub/sub; FastAPI + Socket.IO push them to a Next.js page with per-scene progress bars and a player
-- [ ] **Step 6: Visual critic.** Render keyframes, have a vision model flag overlaps, off-screen objects and wrong geometry, then repair (as in Code2Video and OmniManim)
+- [x] **Step 6: Visual critic.** A deterministic layout probe plus a vision-LLM review of settled keyframes, one visual repair, and an independent re-review that keeps the better render
+  - finding: a pairwise "is B better than A?" judge that was shown the list of fixes picked a repair with *new* geometry errors 6/6 times (Haiku and Sonnet). Reviewing the repair blind, with explicit geometric invariants in the prompt, caught it, so the pipeline uses that
 - [ ] **Step 7: Benchmark.** Run TheoremExplainBench and compare render success, timing and quality against TheoremExplainAgent and Code2Video
 - [ ] **Hardening.** Cleanup job for old MinIO objects; a per-job LLM token budget; a gVisor (`runsc`) runtime for the sandbox on Linux hosts
 

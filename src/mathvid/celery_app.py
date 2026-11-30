@@ -26,6 +26,8 @@ app.conf.update(
         "mathvid.generate_scene": {"queue": "llm"},
         "mathvid.repair_scene": {"queue": "llm"},
         "mathvid.render_scene": {"queue": "render"},
+        "mathvid.critique_scene": {"queue": "llm"},
+        "mathvid.finalize_scene": {"queue": "render"},
         "mathvid.compose": {"queue": "compose"},
     },
     # Reliability: a task is acknowledged only after it finishes, so if a worker

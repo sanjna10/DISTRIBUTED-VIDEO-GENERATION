@@ -67,6 +67,70 @@ Use MathTex for math and Text for prose. Keep LaTeX to standard amsmath.
 """
 
 
+CRITIC_SYSTEM = """\
+You review rendered frames of a math explainer animation before it is published.
+
+You get a contact sheet of numbered frames, each taken right after an animation
+finished (so the screen is in a settled state), plus the scene's narration and
+visual plan, and findings from an automatic layout probe.
+
+Check, in this order:
+1. Math: every equation, number, and claim on screen is correct.
+2. Geometry: diagrams match what they claim. Angle arcs sit inside the angle at the
+   right vertex (not the reflex side), labels sit next to the thing they label, lines
+   described as parallel or perpendicular look it, lengths and shapes are plausible.
+   An arc or wedge standing for an angle must sweep that angle's actual size: three
+   angles that add up to 180 degrees must appear as adjacent wedges that together form
+   exactly one straight angle, never as three separate half-circles.
+   Mathematical and geometric correctness outranks following the visual plan: if the
+   plan asks for something that would be drawn incorrectly, flag the drawing, not the plan.
+3. Readability: text overlapping text or shapes, text cut off at the frame edge,
+   text too small to read, too many things on screen at once.
+4. Plan: the key elements of the visual plan actually appear.
+
+The layout probe's overlap and off-screen findings come from exact bounding boxes:
+treat them as true, and say which visible problem each one causes.
+
+Rules: report only problems you can see in the frames or the probe findings. Do not
+report style preferences. Report each distinct problem once, at the first frame where it
+appears, even if it stays visible in later frames. Each issue gets a concrete fix.
+Verdict "revise" only if there is at least one blocker or major issue; otherwise "pass".
+"""
+
+
+def critic_user(title: str, narration: str, visual_plan: str, frame_times: list[float],
+                layout_findings: str) -> str:
+    frames = ", ".join(f"{i + 1}: t={t:.1f}s" for i, t in enumerate(frame_times))
+    return f"""\
+Scene: {title}
+
+Narration:
+{narration}
+
+Visual plan:
+{visual_plan}
+
+Frames on the sheet (left to right, top to bottom): {frames}
+
+Layout probe findings:
+{layout_findings or "none"}
+
+Review the frames."""
+
+
+def visual_repair_user(code: str, feedback: str) -> str:
+    return f"""\
+This Manim scene renders, but a review of the rendered frames found visual problems.
+Fix exactly these problems. Keep everything else the same, including the total duration
+(the sum of run_times and waits) and the overall sequence. Return the complete file.
+
+--- review findings ---
+{feedback}
+
+--- code ---
+{code}"""
+
+
 def codegen_user(topic: str, scene_index: int, total: int, title: str, narration: str,
                  visual_plan: str, duration_s: float) -> str:
     return f"""\

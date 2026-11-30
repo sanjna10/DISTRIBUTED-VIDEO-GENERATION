@@ -50,5 +50,9 @@ CRITIC_MODEL = os.getenv("MATHVID_CRITIC_MODEL", MODEL)
 MAX_VISUAL_REPAIRS = int(os.getenv("MATHVID_MAX_VISUAL_REPAIRS", "1"))
 CRITIC_FRAMES = int(os.getenv("MATHVID_CRITIC_FRAMES", "6"))
 
+# Benchmark judge (Step 7): a different, stronger model than the generator, to limit
+# self-preference bias when scoring Haiku's videos.
+JUDGE_MODEL = os.getenv("MATHVID_JUDGE_MODEL", "claude-sonnet-5-5")
+
 # Rough speaking rate used to size scenes until real TTS durations exist (Step 4).
 WORDS_PER_SECOND = 2.5

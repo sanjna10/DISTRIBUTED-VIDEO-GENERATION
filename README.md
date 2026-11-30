@@ -17,6 +17,16 @@ mathvid submit ─► start_job ─► chord( tts ─► generate ─► render 
 
 ## Results so far
 
+**TheoremExplainBench** ([full report](docs/benchmark-theoremexplainbench.md)): 24 theorems stratified over 4 subjects × 3 difficulty levels, judged with the paper's 5-dimension rubric (Claude Sonnet 5.5 as judge).
+
+| System | Success | Overall | Element layout | $/video |
+|---|---|---|---|---|
+| mathvid (Haiku 5.5 + critic) | **100%** (24/24) | 0.73 | **0.68** | **$0.03** |
+| TheoremExplainAgent, o3-mini (paper) | 93.8% | 0.77 | 0.61 | $1.16 |
+| Human-made Manim videos (paper) | – | 0.77 | 0.73 | – |
+
+The judges differ (paper: GPT-4o + Gemini), so quality scores are comparable in method, not identical. Success rate and cost compare directly. On identical storyboards, critic repairs raised element layout from 0.620 to 0.671 (p=0.012) and visual relevance from 0.720 to 0.748 (p=0.04) on the 27 repaired scenes.
+
 | | |
 |---|---|
 | End-to-end, 5-scene video | **241 s sequential → 72 s distributed (3.4×)** |
@@ -63,6 +73,7 @@ uv run mathvid submit "Show visually why (a+b)^2 = a^2 + 2ab + b^2"
 uv run pytest
 uv run python scripts/benchmark_render.py --levels 1 2 4 8   # stop workers.sh first
 uv run python scripts/layout_audit.py                         # re-check published scenes for layout bugs
+uv run python scripts/teb_bench.py run --per-cell 2 && uv run python scripts/teb_bench.py judge && uv run python scripts/teb_bench.py report
 ```
 
 ## Roadmap
@@ -75,7 +86,8 @@ uv run python scripts/layout_audit.py                         # re-check publish
 - [ ] **Step 5: Real-time progress and UI.** Workers publish `{job, scene, stage}` to Redis pub/sub; FastAPI + Socket.IO push them to a Next.js page with per-scene progress bars and a player
 - [x] **Step 6: Visual critic.** A deterministic layout probe plus a vision-LLM review of settled keyframes, one visual repair, and an independent re-review that keeps the better render
   - finding: a pairwise "is B better than A?" judge that was shown the list of fixes picked a repair with *new* geometry errors 6/6 times (Haiku and Sonnet). Reviewing the repair blind, with explicit geometric invariants in the prompt, caught it, so the pipeline uses that
-- [ ] **Step 7: Benchmark.** Run TheoremExplainBench and compare render success, timing and quality against TheoremExplainAgent and Code2Video
+- [x] **Step 7: Benchmark.** TheoremExplainBench, 24-theorem stratified sample with a critic on/off ablation, per-job token and cost tracking, SRT subtitles, and a reimplemented 5-dimension judge (`judge.py`, `scripts/teb_bench.py`)
+  - next: the full 240 theorems; ablate the critic on identical storyboards at the video level; strengthen accuracy and depth (the largest gap to the paper: 0.69 vs 0.76)
 - [ ] **Hardening.** Cleanup job for old MinIO objects; a per-job LLM token budget; a gVisor (`runsc`) runtime for the sandbox on Linux hosts
 
 ## Related work

@@ -31,5 +31,18 @@ PRESIGNED_URL_HOURS = int(os.getenv("MATHVID_PRESIGNED_URL_HOURS", "24"))
 # Local scratch space on each worker; durable artifacts go to MinIO.
 WORK_DIR = Path(os.getenv("MATHVID_WORK_DIR", "output/work"))
 
+# Narration (Step 4). "auto" = ElevenLabs if a key is set, else macOS `say`, else silent.
+TTS_PROVIDER = os.getenv("MATHVID_TTS", "auto")
+ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "")
+ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb")
+ELEVENLABS_MODEL = os.getenv("ELEVENLABS_MODEL", "eleven_multilingual_v2")
+SAY_VOICE = os.getenv("MATHVID_SAY_VOICE", "Samantha")
+SAY_RATE = int(os.getenv("MATHVID_SAY_RATE", "175"))  # words per minute
+# Silence before the voice starts and after it ends, within each scene.
+AUDIO_LEAD_S = float(os.getenv("MATHVID_AUDIO_LEAD_S", "0.3"))
+AUDIO_TAIL_S = float(os.getenv("MATHVID_AUDIO_TAIL_S", "0.6"))
+# Largest video speed change applied to hit the audio length exactly; beyond it, pad instead.
+MAX_RETIME = float(os.getenv("MATHVID_MAX_RETIME", "0.10"))
+
 # Rough speaking rate used to size scenes until real TTS durations exist (Step 4).
 WORDS_PER_SECOND = 2.5

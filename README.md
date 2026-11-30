@@ -5,7 +5,8 @@ An LLM plans a storyboard, narration is synthesized, and the LLM writes
 [Manim](https://www.manim.community/) animation code sized to the measured length
 of the speech. Every scene is statically validated, rendered inside a locked-down
 container, repaired automatically when it fails, reviewed by a visual critic, and
-synced to its narration. Scenes are processed in parallel across Celery workers.
+synced to its narration. Scenes are processed in parallel across Celery workers,
+and a real-time web UI streams every step of every scene as it happens.
 
 ```bash
 uv run mathvid submit "Explain why the sum of angles in a triangle is 180 degrees"
@@ -29,7 +30,8 @@ uv run mathvid submit "Explain why the sum of angles in a triangle is 180 degree
 | **Reliability** | workers `kill -9`'d mid-render → tasks redelivered, orphaned containers cleaned up, job still completes |
 | **Visual quality** | a layout probe plus a vision critic repairs bad scenes; blind evaluation on identical storyboards: element layout **+0.051 (p = 0.012)**, visual relevance **+0.028 (p = 0.04)** |
 | **Narration sync** | animations land within **1%** of the measured speech length; no audio time-stretching |
-| **Tests** | 97 tests: validator attack suite, sandbox containment probes, A/V sync on real FFmpeg output, critic logic, layout probe on real renders |
+| **Real-time UI** | Next.js dashboard over FastAPI + Socket.IO: per-scene progress, live worker and queue view, critic findings with the frames it saw, every code attempt, captioned final video. A 5-scene job streams **~70 events**; late joiners replay the full history |
+| **Tests** | 104 tests: validator attack suite, sandbox containment probes, A/V sync on real FFmpeg output, critic logic, layout probe on real renders, event log and API |
 
 ---
 
@@ -37,6 +39,7 @@ uv run mathvid submit "Explain why the sum of angles in a triangle is 180 degree
 
 - [How it works](#how-it-works)
 - [Architecture](#architecture)
+- [Real-time UI](#real-time-ui)
 - [Tech stack](#tech-stack)
 - [Results](#results)
 - [Design deep dives](#design-deep-dives)
@@ -72,7 +75,9 @@ Steps 2–8 run **independently per scene, in parallel**, across four specialize
 
 ```mermaid
 flowchart LR
-    U[mathvid submit] --> SJ
+    UI[Next.js UI] -- REST --> API[FastAPI +<br/>Socket.IO]
+    CLI[mathvid submit] --> SJ
+    API -- submit --> SJ
 
     subgraph LLM[llm queue]
         SJ[start_job<br/>storyboard]
@@ -104,6 +109,9 @@ flowchart LR
     C --> M[(MinIO<br/>clips, code, audio,<br/>review sheets, final.mp4)]
 
     B[(Redis<br/>broker + results)] -.-> LLM & TTS & RENDER & COMPOSE
+    LLM & TTS & RENDER & COMPOSE -. progress events .-> PS[(Redis pub/sub<br/>+ event log)]
+    PS -. fan-out .-> API
+    API -. Socket.IO push .-> UI
 ```
 
 ### Queues
@@ -158,6 +166,84 @@ jobs/<job_id>/
 
 ---
 
+## Real-time UI
+
+A Next.js app shows every job as it runs. Submit a question, watch the storyboard appear,
+then follow each scene through narration, code generation, sandboxed rendering, repair,
+the visual critic and A/V sync, in parallel. The dashboard shows which worker is running
+which scene and how deep each queue is.
+
+![Dashboard: new job form, live job list, queue depths and per-worker activity](docs/images/ui_dashboard.jpg)
+<sub>Dashboard during a run: the `llm` pool has 5 of 6 slots busy, one `generate_scene` per scene of the same job.</sub>
+
+![Job page while running: each scene card has its own stage stepper](docs/images/ui_job_live.jpg)
+<sub>A job 55 s in: all five narrations are done, four scenes are writing Manim code and one is already rendering.</sub>
+
+![Finished job: captioned video and the critic's findings for one scene](docs/images/ui_job_done.jpg)
+<sub>The finished job. Scene 2's first render scored 30 (three blockers: the curve was drawn as y = x²/2, so the slope label contradicted the picture). The repaired render scored 0 and was kept. Captions come from the same cues as the SRT file.</sub>
+
+### What the job page shows
+
+| Element | Content |
+|---|---|
+| Phase bar | queued → storyboard → scenes (n/N) → compose → done, red up to the failing phase on error |
+| Stats | elapsed time (ticking), scenes done, cost so far, video length, critic on/off |
+| Scene card | stage stepper (narrate, code, render, critic, A/V sync) with running, repairing, done, failed and skipped states; speech length and voice; render attempts; worker; critic scores (e.g. `30 → 0`); clip length and sync method; time and cost |
+| Scene tabs | the synced clip; the critic tab with every contact sheet it reviewed, each issue with severity and frame, and which candidate was kept; every code version with its render error; the narration text |
+| Final video | player with caption overlay, MP4 and SRT downloads, which workers rendered it |
+| Event log | timestamped feed of every event |
+
+### How events flow
+
+```
+worker task ──emit()──► Redis  RPUSH mathvid:job:<id>:events   (replayable log, 7-day TTL)
+                               PUBLISH mathvid:events:<id>       (live)
+                               HSET mathvid:job:<id>             (job record, for the list)
+                                        │
+                       API: one PSUBSCRIBE mathvid:events:*
+                                        │
+                     Socket.IO rooms: job:<id> (job page), dashboard (job list + cluster)
+```
+
+Workers never talk to the API. They write to Redis, and the API fans events out to
+browser rooms, so any number of API replicas can run side by side.
+
+| Event | Emitted when | Carries |
+|---|---|---|
+| `job` | queued, planning, running, composing, done, failed | prompt, title, scene count, cost, wall clock, final video and SRT keys, error |
+| `storyboard` | the plan is ready | topic, each scene's title and narration |
+| `scene` | every stage starts or ends: `tts`, `codegen`, `render`, `repair`, `critic`, `visual_repair`, `sync`, `done`, `failed` | worker, attempt label, render time, error tail, critic score and issues, contact sheet and code keys, sync plan, clip key, cost |
+
+**Design decisions**
+
+| Decision | Why |
+|---|---|
+| Append-only event log + per-job sequence numbers | A browser that opens a job late, reloads, or reconnects gets the full history; the client merges REST history, the Socket.IO join replay and live pushes by `seq`, so overlaps are harmless |
+| The UI state is a pure fold over events (`reduce(events)`) | Replays and live updates produce identical state; nothing is lost if events arrive out of order across workers |
+| REST first, socket second | The job page renders from `GET /api/jobs/<id>` even before the socket connects |
+| Emitting is best effort | A Redis hiccup logs a warning; it never fails a render |
+| Reconcile loop (every 5 s) | If a task crashes with an exception instead of reporting a failed scene, Celery fails the chord and marks the job id `FAILURE`; the API notices and publishes `job failed`, so no job hangs in "running" |
+| Cached cluster snapshot | A Celery broadcast `inspect` waits out its full timeout (~2 s); the API refreshes a snapshot every 3 s only while a dashboard is open and serves the cached one instantly |
+| Media through presigned redirects | `GET /api/files/<key>` redirects video and images to MinIO, so the API never streams video; code and JSON are served inline. Only keys under `jobs/` are served |
+
+### API
+
+| Endpoint | Does |
+|---|---|
+| `POST /api/jobs` | submit `{"prompt": "...", "critic": true}` → `{"job_id": "..."}` |
+| `GET /api/jobs` | recent jobs |
+| `GET /api/jobs/{id}` | job record + full event history |
+| `GET /api/jobs/{id}/cues` | caption cues for the final video (JSON) |
+| `GET /api/files/{key}` | an artifact: text inline, media via presigned URL |
+| `GET /api/cluster` | workers, their queues and active tasks, queue depths |
+| `GET /api/health` | Redis and MinIO reachability |
+| Socket.IO `join` / `leave` | enter a job's room; the ack returns its history |
+| Socket.IO `watch_jobs` | receive job-level events and cluster snapshots |
+
+Interactive docs: http://localhost:8000/docs.
+
+---
+
 ## Tech stack
 
 | Layer | Technology | Used for |
@@ -174,6 +260,8 @@ jobs/<job_id>/
 | Static analysis | Python `ast` | allowlist validator |
 | Infrastructure | Docker Compose | Redis + MinIO |
 | Data | Hugging Face datasets-server API | TheoremExplainBench download |
+| API | [FastAPI](https://fastapi.tiangolo.com/), Uvicorn, [python-socketio](https://python-socketio.readthedocs.io/), `redis.asyncio` | REST, WebSocket push, pub/sub fan-out |
+| Frontend | [Next.js](https://nextjs.org/) 16 (App Router), React 19, TypeScript, Tailwind CSS 4, `socket.io-client` | real-time dashboard and job pages |
 
 ---
 
@@ -386,6 +474,18 @@ uv run mathvid submit "Area of a circle by unrolling rings" --no-wait   # return
 uv run mathvid status <job_id>
 ```
 
+### Run the web UI
+
+With Redis, MinIO and the workers running:
+
+```bash
+scripts/ui.sh            # API on :8000, Next.js dev server on :3000 (installs web/ deps on first run)
+scripts/ui.sh --prod     # same, with a production build
+```
+
+Open http://localhost:3000. The API alone: `uv run uvicorn mathvid.api:asgi --port 8000`.
+Jobs submitted from the CLI also show up in the UI.
+
 The MinIO console at http://localhost:9001 (user `mathvid`, password `mathvid-dev-secret` by default) shows every artifact of every job.
 
 ### CLI
@@ -432,6 +532,8 @@ All settings are environment variables (read from `.env`).
 | `MATHVID_MINIO_BUCKET` | `mathvid` | bucket |
 | `MATHVID_PRESIGNED_URL_HOURS` | `24` | lifetime of video links |
 | `MATHVID_OUTPUT_DIR` / `MATHVID_WORK_DIR` | `output` / `output/work` | local outputs and worker scratch space |
+| `MATHVID_UI_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | browser origins allowed by the API (CORS and Socket.IO) |
+| `NEXT_PUBLIC_API_URL` (in `web/.env.local`) | `http://localhost:8000` | where the UI finds the API |
 
 Worker pool sizes are set when starting `scripts/workers.sh`: `TTS_CONCURRENCY`, `LLM_CONCURRENCY`, `RENDER_CONCURRENCY`.
 
@@ -457,10 +559,13 @@ src/mathvid/
   subtitles.py    SRT from narration and measured timings
   storage.py      MinIO helpers, presigned URLs
   celery_app.py   Celery app, queues and reliability settings
-  tasks.py        distributed pipeline (chord of per-scene chains)
+  tasks.py        distributed pipeline (chord of per-scene chains), emits progress events
+  events.py       progress events: Redis log + pub/sub, job records and index
+  api.py          FastAPI + Socket.IO: REST, event fan-out, cluster view, reconcile loop
   judge.py        TheoremExplainBench-style evaluator
 scripts/
   workers.sh            start the four worker pools
+  ui.sh                 start the API and the web app
   benchmark_render.py   render throughput at 1/2/4/8 workers
   layout_audit.py       re-render published scenes with the probe
   teb_bench.py          TheoremExplainBench: run, judge, report (resumable)
@@ -469,19 +574,26 @@ tests/
   test_sandbox.py       containment probes with production flags
   test_av.py            sync decisions + real FFmpeg output + subtitles
   test_critic.py        frame selection, scoring, probe on real renders
+  test_events.py        event log, job records, API endpoints, crash reconciliation
+web/                    Next.js app
+  lib/job.ts            event types, reduce(events) → job state, useJob() hook
+  lib/api.ts, socket.ts REST client, shared Socket.IO connection
+  components/           Dashboard, JobView, SceneCard, VideoPlayer
+  app/                  routes: / and /jobs/[id]
 docs/
   benchmark-theoremexplainbench.md   full benchmark report
 docker-compose.yml      Redis + MinIO
 ```
 
-About 3,200 lines of Python across source, scripts and tests.
+About 3,700 lines of Python across source, scripts and tests, and 1,100 lines of TypeScript.
 
 ---
 
 ## Testing
 
 ```bash
-uv run pytest            # 97 tests; sandbox and probe tests need Docker running
+uv run pytest            # 104 tests; sandbox and probe tests need Docker, event tests need Redis
+cd web && npx tsc --noEmit && npx eslint . && npx next build   # frontend checks
 ```
 
 | Suite | What it proves |
@@ -490,6 +602,7 @@ uv run pytest            # 97 tests; sandbox and probe tests need Docker running
 | `test_sandbox.py` | no network, read-only root, scene file immutable, host files invisible, only `/out` writable, fork bomb stopped, memory capped, zero capabilities |
 | `test_av.py` | sync method chosen correctly; output has exact duration, frame rate and an audio track; synced clips concat without re-encoding; subtitle timing |
 | `test_critic.py` | frame selection keeps start and end; probe findings force revision; scoring; probe detects overlap and off-screen objects on real renders and stays quiet on clean ones |
+| `test_events.py` | events are sequenced and replayable; job records, index and active set follow status; emitting survives a Redis outage; submit/read endpoints and validation; only `jobs/` artifacts are served; crashed jobs are reconciled to `failed` |
 
 Benchmarks:
 
@@ -511,6 +624,7 @@ uv run python scripts/teb_bench.py report                      # writes output/t
 - Benchmark quality scores use a Claude judge, not the paper's GPT-4o/Gemini setup, so they're comparable in method only. The sample is 24 of 240 theorems.
 - The validator's reachability proof covers names and classes, not attributes that exist only on runtime instances. The sandbox covers that gap.
 - Default MinIO credentials and a presigned-URL scheme are fine for local use only.
+- The API has no authentication or rate limiting: anyone who can reach it can submit jobs (which spend API credits) and read artifacts. Keep it on localhost, or put it behind auth before exposing it.
 
 ---
 

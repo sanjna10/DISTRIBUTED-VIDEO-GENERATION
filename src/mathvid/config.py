@@ -56,3 +56,8 @@ JUDGE_MODEL = os.getenv("MATHVID_JUDGE_MODEL", "claude-sonnet-5-5")
 
 # Rough speaking rate used to size scenes until real TTS durations exist (Step 4).
 WORDS_PER_SECOND = 2.5
+
+# Real-time UI (Step 5): browser origins allowed to call the API and open sockets.
+UI_ORIGINS = [o.strip() for o in
+              os.getenv("MATHVID_UI_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
+              if o.strip()]

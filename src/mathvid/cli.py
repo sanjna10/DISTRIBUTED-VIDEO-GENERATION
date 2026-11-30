@@ -1,7 +1,6 @@
 import argparse
 import json
 import sys
-import uuid
 
 
 def main() -> None:
@@ -29,11 +28,10 @@ def main() -> None:
     from celery.result import AsyncResult
 
     from .celery_app import app
-    from .tasks import start_job
+    from .tasks import submit_job
 
     if args.cmd == "submit":
-        job_id = uuid.uuid4().hex[:8]
-        start_job.apply_async((job_id, args.prompt), task_id=job_id)
+        job_id = submit_job(args.prompt)
         print(f"submitted job {job_id}")
         if args.no_wait:
             return
